@@ -31,8 +31,12 @@ while IFS='|' read -r archive signature hash url; do
     if [[ -n ${LUNA_OFFLINE_CACHE:-} && -f $LUNA_OFFLINE_CACHE/${archive//:/_epoch_} ]]; then
         cached="$LUNA_OFFLINE_CACHE/${archive//:/_epoch_}"
     fi
-    if [[ -f $cached ]]; then
-        cp --reflink=auto -- "$cached" "$stage/repo/$archive"
+    if [[ -f $cached && $hash =~ ^[[:xdigit:]]{64}$ ]]; then
+        # A rebuilt package can share the same filename with a cached one.
+        # Let Pacman fetch the current archive when that content differs.
+        if printf '%s  %s\n' "$hash" "$cached" | sha256sum --quiet --strict -c --status -; then
+            cp --reflink=auto -- "$cached" "$stage/repo/$archive"
+        fi
     fi
 done < "$stage/manifest"
 "${pac[@]}" -Sw -- "${targets[@]}"
