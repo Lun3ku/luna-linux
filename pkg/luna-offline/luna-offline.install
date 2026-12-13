@@ -1,11 +1,11 @@
 post_install() {
-  systemctl --root=/ preset tlp.service
+  systemctl --root=/ preset tlp.service tlp-pd.service
 }
 
 post_upgrade() {
   # Apply the preset once when TLP replaces the old profile daemon. Future
   # upgrades leave the owner's service preferences in place.
-  if (( $(vercmp "$2" 0.1.0-3) < 0 )); then
+  if (( $(vercmp "$2" 0.1.0-4) < 0 )); then
     post_install
   fi
 }

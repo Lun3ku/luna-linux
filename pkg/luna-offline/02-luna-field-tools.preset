@@ -1,4 +1,5 @@
 enable tlp.service
+enable tlp-pd.service
 disable docker.service
 disable docker.socket
 disable containerd.service
