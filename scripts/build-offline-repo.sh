@@ -25,7 +25,8 @@ echo "Collecting $(wc -l < "$stage/manifest") signed packages."
 # Reuse the host's cache if an exact archive is present. Pacman checks it
 # against the same snapshot used for dependency resolution.
 while IFS='|' read -r archive signature hash url; do
-    [[ $archive =~ ^[a-zA-Z0-9_@.+-]+\.pkg\.tar\.zst$ ]]
+    [[ $archive =~ ^[a-zA-Z0-9_@.:+-]+\.pkg\.tar\.zst$ ]] ||
+        { echo "Unexpected package filename: $archive" >&2; exit 1; }
     if [[ -f /var/cache/pacman/pkg/$archive ]]; then
         cp --reflink=auto -- "/var/cache/pacman/pkg/$archive" "$stage/repo/"
     fi
@@ -44,6 +45,16 @@ done < "$stage/manifest" > "$stage/checksums"
 sha256sum --quiet --strict -c "$stage/checksums"
 
 repo=$stage/repo
+# Pacman reads the archive name from the database, and the package version
+# from .PKGINFO. Keep epoch-bearing packages usable on Windows USB media.
+for archive in "$repo"/*:*.pkg.tar.zst; do
+    [[ -f $archive ]] || continue
+    filename=${archive##*/}
+    portable=$repo/${filename//:/_epoch_}
+    [[ ! -e $portable ]] || { echo "Duplicate portable package filename: $portable" >&2; exit 1; }
+    mv -- "$archive" "$portable"
+    mv -- "$archive.sig" "$portable.sig"
+done
 repo-add -q --include-sigs "$repo/luna-offline.db.tar.gz" "$repo"/*.pkg.tar.zst
 fingerprint=$(cut -d: -f1 "$root/pkg/luna-keyring/luna-trusted")
 for database in db files; do

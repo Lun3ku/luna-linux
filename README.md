@@ -7,6 +7,8 @@ quality-of-life features only.
 
 `NAME="Luna Linux"`, `ID=luna`.
 
+Luna Offline installs and updates without Internet access. See the [installation and build instructions](offline/README.md).
+
 ## Build environment
 
 Luna is not built on Windows but inside a separate Arch WSL distribution named
@@ -272,5 +274,3 @@ Luna's configuration is shipped as **real pacman packages** rather than as an
 `airootfs` overlay: the overlay exists only on the live ISO and never reaches
 the installed machine, whereas we want an installed system to get the same
 defaults and to keep updating them through an ordinary `pacman -Syu`.
-Luna Offline installs and updates without Internet access. See the [installation and build instructions](offline/README.md).
-
