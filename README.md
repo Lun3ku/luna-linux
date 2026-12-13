@@ -1,7 +1,9 @@
 # Luna Linux
 
+Only creator notes, you can read but idk why you will need that.
+
 An Arch-based distribution: the latest stable kernel, Hyprland out of the box,
-quality-of-life features only. Package manager: pacman.
+quality-of-life features only.
 
 `NAME="Luna Linux"`, `ID=luna`.
 
@@ -17,8 +19,8 @@ few megabytes. The heavy work happens on ext4 inside `LunaBuild`, in `/var/luna`
 
 | What | Where |
 |---|---|
-| Sources | `C:\Users\anyah\Documents\Claudes work\luna` |
-| The same, seen from WSL | `/mnt/c/Users/anyah/Documents/Claudes work/luna` |
+| Sources | `C:\Users\anyah\Documents\luna` |
+| The same, seen from WSL | `/mnt/c/Users/anyah/Documents/luna` |
 | Copy of the profile on ext4 | `/var/luna/src` |
 | mkarchiso work directory | `/var/luna/work` |
 | Finished ISO images | `/var/luna/out` |
@@ -27,7 +29,7 @@ Creating the build host from scratch (from PowerShell):
 
 ```powershell
 wsl --install archlinux --name LunaBuild --location E:\WSL\LunaBuild --vhd-size 50GB --no-launch
-wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/Claudes work/luna/scripts/bootstrap-host.sh'
+wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/luna/scripts/bootstrap-host.sh'
 ```
 
 ## Workflow
@@ -35,7 +37,7 @@ wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/Claudes work/luna
 Every script runs inside `LunaBuild` as root:
 
 ```powershell
-wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/Claudes work/luna/scripts/<script>'
+wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/luna/scripts/<script>'
 ```
 
 | Script | What it does |
@@ -72,8 +74,8 @@ The WSLg window does not appear on every machine, so the primary way is a
 browser. Run these in two separate long-lived processes:
 
 ```powershell
-wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/Claudes work/luna/scripts/vm-view.sh'
-wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/Claudes work/luna/scripts/test-iso.sh' --vnc
+wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/luna/scripts/vm-view.sh'
+wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/luna/scripts/test-iso.sh' --vnc
 ```
 
 Then open:
