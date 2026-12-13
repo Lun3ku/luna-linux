@@ -11,3 +11,27 @@ networkmanager
 usb_modeswitch
 usbmuxd
 libimobiledevice
+
+# Documentation and engineering tools available without a repository connection.
+arch-wiki-docs
+arch-wiki-lite
+man-db
+man-pages
+zeal
+python               # local Zeal archive importer
+w3m                  # local ArchWiki HTML and links
+git
+rsync
+wireshark-qt
+picocom
+smartmontools
+lm_sensors
+dmidecode
+kicad
+kicad-library        # local symbols, footprints and templates
+openscad
+tlp
+tlp-pd              # Waybar power profile D-Bus interface
+docker
+docker-compose
+docker-buildx

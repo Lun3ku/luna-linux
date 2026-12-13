@@ -22,13 +22,21 @@ pac=(pacman --config "$root/iso/pacman.conf" --dbpath "$stage/db"
 "${pac[@]}" -Sy
 "${pac[@]}" -Sp --print-format '%f|%g|%h|%l' -- "${targets[@]}" > "$stage/manifest"
 echo "Collecting $(wc -l < "$stage/manifest") signed packages."
-# Reuse the host's cache if an exact archive is present. Pacman checks it
-# against the same snapshot used for dependency resolution.
+# Reuse the host's cache or a previous offline bundle. Pacman checks the
+# staged archives against the same snapshot used for dependency resolution.
 while IFS='|' read -r archive signature hash url; do
     [[ $archive =~ ^[a-zA-Z0-9_@.:+-]+\.pkg\.tar\.zst$ ]] ||
         { echo "Unexpected package filename: $archive" >&2; exit 1; }
-    if [[ -f /var/cache/pacman/pkg/$archive ]]; then
-        cp --reflink=auto -- "/var/cache/pacman/pkg/$archive" "$stage/repo/"
+    cached="/var/cache/pacman/pkg/$archive"
+    if [[ -n ${LUNA_OFFLINE_CACHE:-} && -f $LUNA_OFFLINE_CACHE/${archive//:/_epoch_} ]]; then
+        cached="$LUNA_OFFLINE_CACHE/${archive//:/_epoch_}"
+    fi
+    if [[ -f $cached && $hash =~ ^[[:xdigit:]]{64}$ ]]; then
+        # A rebuilt package can share the same filename with a cached one.
+        # Let Pacman fetch the current archive when that content differs.
+        if printf '%s  %s\n' "$hash" "$cached" | sha256sum --quiet --strict -c --status -; then
+            cp --reflink=auto -- "$cached" "$stage/repo/$archive"
+        fi
     fi
 done < "$stage/manifest"
 "${pac[@]}" -Sw -- "${targets[@]}"
