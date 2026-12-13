@@ -20,8 +20,13 @@ source=('grub-background.png'
         '90-luna.preset'
         'oomd-root-slice.conf'
         'oomd-user-slice.conf'
-        'reflector-override.conf')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'reflector-override.conf'
+        '60-luna-snapshots.conf'
+        'luna-snapshot-overlay-install'
+        'luna-snapshot-overlay-hook'
+        'configure-snapshot-boot')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
+            'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   # makepkg does not support subdirectories in local sources: it strips the
@@ -57,4 +62,9 @@ package() {
   install -Dm644 "$srcdir/oomd-root-slice.conf"     "$pkgdir/usr/lib/systemd/system/-.slice.d/10-luna-oomd.conf"
   install -Dm644 "$srcdir/oomd-user-slice.conf"     "$pkgdir/usr/lib/systemd/system/user@.slice.d/10-luna-oomd.conf"
   install -Dm644 "$srcdir/reflector-override.conf"     "$pkgdir/usr/lib/systemd/system/reflector.service.d/10-luna.conf"
+
+  install -Dm644 "$srcdir/60-luna-snapshots.conf" "$pkgdir/etc/mkinitcpio.conf.d/60-luna-snapshots.conf"
+  install -Dm644 "$srcdir/luna-snapshot-overlay-install" "$pkgdir/usr/lib/initcpio/install/luna-snapshot-overlay"
+  install -Dm644 "$srcdir/luna-snapshot-overlay-hook" "$pkgdir/usr/lib/initcpio/hooks/luna-snapshot-overlay"
+  install -Dm755 "$srcdir/configure-snapshot-boot" "$pkgdir/usr/lib/luna/configure-snapshot-boot"
 }

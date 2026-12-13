@@ -50,7 +50,8 @@ wsl -d LunaBuild -u root -- bash '/mnt/c/Users/anyah/Documents/luna/scripts/<scr
 | `build-iso.sh` | Syncs the profile to ext4 and runs `mkarchiso`. |
 | `publish-repo.sh` | Publishes the signed repository to GitHub Pages. The one script here that runs in Git Bash on Windows rather than inside LunaBuild, because pushing needs the Windows credential store. |
 | `test-iso.sh` | Boots the built image in QEMU. |
-| `test-install-auto.sh` | Walks through the installer automatically with default answers. A regression test. |
+| `test-install-auto.sh` | Drives a fresh QEMU install and checks that the installed guest reaches multi-user mode. |
+| `test-stable-updates.sh` | Runs installer and repository regression checks without root or a VM. |
 | `vm-screenshot.sh` | Takes a screenshot of the VM over QMP. |
 | `zoom-shot.py` | Crops a region of a screenshot and enlarges it; a 36-pixel-tall panel cannot be inspected any other way. |
 | `vm-type.sh` | Sends keyboard input to the VM over QMP, including key combinations. |
@@ -93,6 +94,19 @@ A way that needs no browser is grabbing a frame straight out of the running VM:
 ```bash
 ./scripts/vm-screenshot.sh /where/to/put/it.png
 ```
+
+For a release smoke test, run these in two terminals in `LunaBuild`:
+
+```bash
+LUNA_TEST_DISK=/var/luna/release-test.qcow2 bash scripts/test-iso.sh --install --vnc --automated
+bash scripts/test-install-auto.sh
+```
+
+Choose a new test disk path for each run. The test waits for installation and
+for the installed guest to boot. Use `ENCRYPT=yes` on the second command to
+exercise LUKS and enter the test passphrase `lunacrypt` at GRUB on first boot.
+`HIBERNATE=yes` exercises creating the swap file. Test snapshot boot and actual
+hibernation/resume separately before releasing systems that rely on them.
 
 ## Layout
 
@@ -167,14 +181,36 @@ The `luna-*` packages are served from GitHub Pages at
 https://lun3ku.github.io/luna-linux/$arch
 ```
 
-and that is the `Server` the installer writes into `/etc/pacman.conf` on the
-installed system, so `sudo pacman -Syu` updates Luna's own packages along with
-everything else. Publishing a new set is one command:
+The v1.2 installer sets this `Server` in `/etc/pacman.conf`. On v1.2 systems,
+`sudo pacman -Syu` updates Luna and Arch packages together. On v1.0 and v1.1,
+replace the local `Server` line in the existing `[luna]` section with the URL
+above, keep `SigLevel = Required DatabaseOptional`, then run `sudo pacman -Syu`.
+
+### Preparing a stable update
+
+Run the current `bootstrap-host.sh` once on an older `LunaBuild` host. It installs
+Bubblewrap and removes the old passwordless sudo rule for `builder`. AUR builds
+run without access to the signing key. Keep the existing Luna signing key for
+updates to systems that already trust it.
+
+From a full checkout, commit the package changes and build the candidate set in
+`LunaBuild`:
 
 ```bash
-./scripts/publish-repo.sh
+bash scripts/test-stable-updates.sh
+sudo bash scripts/build-pkgs.sh
 ```
 
+Run `bash scripts/publish-repo.sh --dry-run` in Git Bash to validate the
+candidate. To test an upgrade before publishing, boot a copy of an existing
+v1.2 QEMU disk. In `LunaBuild`, serve the candidate with
+`python3 -m http.server 8765 --bind 127.0.0.1 --directory /var/luna/repo`. In
+that guest only, set the `[luna]` server to `http://10.0.2.2:8765`, run
+`sudo pacman -Syu`, reboot, and verify that the Luna packages and services you
+changed work. An existing snapshot keeps the initramfs captured when it was
+created. Use a new snapshot when testing the updated snapshot boot path.
+
+After those checks, publish with `bash scripts/publish-repo.sh` in Git Bash.
 It rebuilds the `repo` branch from scratch and force-pushes it. The branch
 holds compiled packages and nothing else; keeping their history would grow the
 repository by the size of the whole set on every release, and nobody wants to
@@ -191,7 +227,9 @@ Two details that are easy to get wrong:
   `build-pkgs.sh` while it builds. Without that every build would be `0.1.0-1`
   with different contents inside, pacman would see no reason to download
   anything, and the whole repository would be decorative. It follows that the
-  repository should be published from committed state.
+  repository must be built from committed state and full history. The builder
+  keeps an already signed archive at the same version, and publishing checks
+  that any filename already present on GitHub still has the same contents.
 
 The copy of the repository on the installation medium stays there - it is what
 `pacstrap` reads during an installation, so installing never depends on the

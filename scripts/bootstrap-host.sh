@@ -23,7 +23,7 @@ msg "Installing the build tools"
 pacman -S --needed --noconfirm \
   archiso git base-devel rsync \
   qemu-base qemu-ui-gtk qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-gl qemu-hw-display-virtio-vga qemu-hw-display-virtio-vga-gl virglrenderer edk2-ovmf mtools dosfstools \
-  dialog arch-install-scripts pacman-contrib \
+  dialog arch-install-scripts pacman-contrib bubblewrap python \
   grub
 
 msg "Generating the locale"
@@ -34,17 +34,19 @@ locale-gen >/dev/null
 [[ -f /etc/locale.conf ]] || echo 'LANG=en_US.UTF-8' > /etc/locale.conf
 
 msg "Creating the work directories in $LUNA_WORK"
-install -d "$LUNA_WORK"/{src,work,out,repo}
+install -d -o root -g root -m 755 "$LUNA_WORK" "$LUNA_WORK"/{src,work,out,repo}
 
 # makepkg refuses to run as root, so an unprivileged user is required.
 if ! id -u builder >/dev/null 2>&1; then
   msg "Creating the builder user for makepkg"
-  useradd -m -G wheel -s /bin/bash builder
-  passwd -d builder
+  useradd -m -s /bin/bash builder
 fi
-echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/99-luna-builder
-chmod 0440 /etc/sudoers.d/99-luna-builder
-chown -R builder:builder "$LUNA_WORK"
+# Undo the old bootstrap's privileges on the dedicated Luna build account.
+rm -f /etc/sudoers.d/99-luna-builder
+if id -nG builder | tr ' ' '\n' | grep -Fxq wheel; then
+  gpasswd -d builder wheel
+fi
+usermod -L builder
 
 msg "Checking the environment"
 printf '  archiso : %s\n' "$(pacman -Q archiso | awk '{print $2}')"

@@ -1,0 +1,17 @@
+#!/usr/bin/ash
+
+run_latehook() {
+    # mkinitcpio 42 moved the BusyBox root mount from /new_root to /sysroot.
+    local root_path=/sysroot scratch
+    mountpoint -q "$root_path" || root_path=/new_root
+    [ "$(btrfs property get -ts "$root_path" ro 2>/dev/null)" = 'ro=true' ] || return 0
+
+    scratch=$(mktemp -d /luna-snapshot.XXXXXXXX) || return 1
+    mount -t tmpfs -o mode=0700 tmpfs "$scratch" || return 1
+    mkdir "$scratch/lower" "$scratch/upper" "$scratch/work" || return 1
+    mount --move "$root_path" "$scratch/lower" || return 1
+    if ! mount -t overlay -o "lowerdir=$scratch/lower,upperdir=$scratch/upper,workdir=$scratch/work" overlay "$root_path"; then
+        mount --move "$scratch/lower" "$root_path"
+        return 1
+    fi
+}
