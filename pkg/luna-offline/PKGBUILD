@@ -1,0 +1,26 @@
+# Maintainer: Luna Linux
+pkgname=luna-offline
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Luna Offline desktop applications and removable-media updates"
+arch=('any')
+url="https://github.com/Lun3ku/luna-linux"
+license=('GPL-3.0-or-later')
+depends=($(grep -vE '^[[:space:]]*(#|$)' "$startdir/depends.txt" | awk '{print $1}'))
+source=('luna-offline-update' 'luna-install-obsidian' 'luna-obsidian' 'obsidian.desktop'
+        'pacman-offline.conf' '01-luna-offline.preset' '10-luna-offline.conf')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+package() {
+  install -Dm755 "$srcdir/luna-offline-update" "$pkgdir/usr/bin/luna-offline-update"
+  install -Dm755 "$srcdir/luna-install-obsidian" "$pkgdir/usr/bin/luna-install-obsidian"
+  install -Dm755 "$srcdir/luna-obsidian" "$pkgdir/usr/bin/luna-obsidian"
+  install -Dm644 "$srcdir/obsidian.desktop" "$pkgdir/usr/share/luna/offline/obsidian.desktop"
+  install -Dm644 "$srcdir/pacman-offline.conf" "$pkgdir/usr/share/luna/offline/pacman.conf"
+  install -Dm644 "$srcdir/01-luna-offline.preset" "$pkgdir/usr/lib/systemd/system-preset/01-luna-offline.preset"
+  install -Dm644 "$srcdir/10-luna-offline.conf" "$pkgdir/usr/lib/NetworkManager/conf.d/10-luna-offline.conf"
+  install -d "$pkgdir/etc/systemd/system"
+  while read -r action unit; do
+    ln -s /dev/null "$pkgdir/etc/systemd/system/$unit"
+  done < "$srcdir/01-luna-offline.preset"
+}

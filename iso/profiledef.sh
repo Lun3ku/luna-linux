@@ -8,6 +8,11 @@ iso_name="luna"
 iso_label="LUNA_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
 iso_publisher="Luna Linux"
 iso_application="Luna Linux Live/Install Medium"
+if [[ -n ${LUNA_OFFLINE_REPO:-} ]]; then
+  iso_name="luna-offline"
+  iso_label="LUNA_OFFLINE_${iso_label#LUNA_}"
+  iso_application="Luna Offline Live/Install Medium"
+fi
 iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
 install_dir="luna"
 buildmodes=('iso')

@@ -33,6 +33,8 @@ LOG=/var/log/luna-install.log
 # pacman's own variable and has to reach the file unexpanded, which is why it
 # is written in single quotes and passed through printf rather than echoed.
 REPO_URL='https://lun3ku.github.io/luna-linux/$arch'
+PACKAGE_CONFIG=/etc/pacman.conf
+OFFLINE=no
 
 # The user's answers are collected here.
 declare -A CFG=(
@@ -146,8 +148,10 @@ has_modern_nvidia() {
 
 screen_welcome() {
     local mode; mode=$(is_uefi && echo "UEFI" || echo "BIOS / Legacy")
+    local edition="Luna Linux installer."
+    [[ $OFFLINE == no ]] || edition="Luna Offline installer. Packages are on this medium."
     ask --title "Welcome" --yes-label "Continue" --no-label "Quit" --yesno "\n\
-Luna Linux installer.\n\n\
+${edition}\n\n\
 Firmware mode detected: ${mode}\n\n\
 This will guide you through installing Luna onto a disk.\n\
 Installation starts after the final confirmation. In manual mode,\n\
@@ -598,6 +602,9 @@ do_mount() {
 }
 
 select_packages() {
+    if [[ $OFFLINE == yes ]]; then
+        mapfile -t PACKAGES < /usr/share/luna/offline/targets
+    else
     PACKAGES=(base "${CFG[kernel]}" "${CFG[kernel]}-headers"
                 luna-keyring luna-release luna-base luna-cli)
     # luna-apps is separate from luna-desktop because of its weight: a browser,
@@ -617,6 +624,7 @@ select_packages() {
     if [[ ${CFG[nvidia]} == yes ]]; then
         PACKAGES+=(nvidia-open-dkms nvidia-utils egl-wayland libva-nvidia-driver)
     fi
+    fi
 
     # The microcode matches the actual CPU vendor: the other one would merely
     # take up space and confuse the bootloader output.
@@ -627,12 +635,26 @@ select_packages() {
 preflight_packages() {
     # Use an empty target so dependencies installed only on the live ISO do
     # not make the dry run pass. No changes are made to the selected disk.
-    local db rc=0
+    local db rc=0 planned hash url
     db=$(mktemp -d /run/luna-preflight.XXXXXXXX)
     chmod 755 "$db"
     d --title "Checking packages" --infobox "\nChecking package repositories and dependencies..." 7 70
-    pacman --dbpath "$db" --logfile "$LOG" -Sy --noconfirm >>"$LOG" 2>&1 &&
-        pacman --dbpath "$db" --logfile "$LOG" -Sp --noconfirm -- "${PACKAGES[@]}" >>"$LOG" 2>&1 || rc=$?
+    local -a pac=(pacman --config "$PACKAGE_CONFIG" --dbpath "$db" --logfile "$LOG" --noconfirm)
+    if ! "${pac[@]}" -Sy >>"$LOG" 2>&1 ||
+        ! planned=$("${pac[@]}" -Sp --print-format '%h %l' -- "${PACKAGES[@]}" 2>>"$LOG"); then
+        rc=1
+    elif [[ $OFFLINE == yes ]]; then
+        while read -r hash url; do
+            if [[ ! $hash =~ ^[[:xdigit:]]{64}$ || $url != file:///usr/share/luna/offline/repo/* ]]; then
+                rc=1
+                break
+            fi
+            printf '%s  %s\n' "$hash" "${url#file://}"
+        done <<< "$planned" > "$db/checksums"
+        if (( rc == 0 )); then
+            sha256sum --quiet --strict -c "$db/checksums" >>"$LOG" 2>&1 || rc=$?
+        fi
+    fi
     rm -rf -- "$db"
     (( rc == 0 )) || die "The selected packages could not be resolved. See $LOG."
 }
@@ -640,7 +662,7 @@ preflight_packages() {
 do_pacstrap() {
 
     log "pacstrap packages: ${PACKAGES[*]}"
-    run pacstrap -K -C /etc/pacman.conf /mnt "${PACKAGES[@]}"
+    run pacstrap -K -C "$PACKAGE_CONFIG" /mnt "${PACKAGES[@]}"
 
     # The Luna key in the target keyring. The luna-keyring scriptlet has done
     # this already, but only if pacman-key had appeared in /mnt by the time it
@@ -680,6 +702,10 @@ do_configure() {
     runsh "echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel"
     run chmod 0440 /mnt/etc/sudoers.d/10-wheel
 
+    if [[ $OFFLINE == yes ]]; then
+        run install -m 644 /mnt/usr/share/luna/offline/pacman.conf /mnt/etc/pacman.conf
+        run touch /mnt/etc/luna-offline
+    else
     # The pacman details that cannot be shipped in a package: /etc/pacman.conf
     # belongs to pacman itself and supports no drop-in sections.
     runsh "sed -i 's/^#Color\$/Color/;s/^#VerbosePkgLists\$/VerbosePkgLists/' /mnt/etc/pacman.conf"
@@ -690,6 +716,7 @@ do_configure() {
     # it is a snapshot of the day the image was built, so putting it on the disk
     # as well would only offer pacman a second source that can never change.
     runsh "printf '\n[luna]\nSigLevel = Required DatabaseOptional\nServer = %s\n' '$REPO_URL' >> /mnt/etc/pacman.conf"
+    fi
 
     # mkinitcpio has two styles of hooks, the older udev one and the systemd
     # one that is now the default, and they use different names for the same
@@ -971,6 +998,12 @@ install_with_gauge() {
 
 main() {
     require_root
+    if [[ -f /etc/luna-offline ]]; then
+        OFFLINE=yes
+        BACKTITLE="Luna Offline Installer"
+        PACKAGE_CONFIG=/etc/luna-offline-install.conf
+        systemctl start pacman-init.service || die "Could not initialize the installation keyring."
+    fi
     if [[ -c /dev/ttyS0 && -r /sys/class/dmi/id/product_serial ]] &&
         [[ $(< /sys/class/dmi/id/product_serial) == luna-install-test ]]; then
         TEST_MODE=yes
@@ -987,7 +1020,7 @@ main() {
 
     test_signal READY
     screen_welcome
-    screen_network
+    [[ $OFFLINE == yes ]] || screen_network
     screen_keymap
     loadkeys "${CFG[keymap]}" 2>/dev/null || true
     screen_timezone
@@ -998,9 +1031,11 @@ main() {
     screen_hibernation
     screen_hostname
     screen_user
-    screen_kernel
-    screen_profile
-    screen_graphics
+    if [[ $OFFLINE == no ]]; then
+        screen_kernel
+        screen_profile
+        screen_graphics
+    fi
     screen_summary
     select_packages
     preflight_packages

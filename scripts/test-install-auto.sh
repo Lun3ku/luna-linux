@@ -72,8 +72,10 @@ t ret                 # Hostname -> luna
 t 'anya' ret          # User
 t 'lunatest' ret      # Password
 t 'lunatest' ret      # Password again
-t ret                 # Kernel  -> linux
-t ret                 # Profile -> desktop
+if [[ ${OFFLINE:-no} == no ]]; then
+    t ret             # Kernel  -> linux
+    t ret             # Profile -> desktop
+fi
 # There is no keystroke for the graphics screen on purpose. It only appears on
 # a machine with an NVIDIA card, and QEMU has none, so under this test it is
 # never shown. To exercise it, run the installer by hand with PCI_DEVICES

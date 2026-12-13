@@ -1,0 +1,13 @@
+luna-keyring
+kiwix-desktop
+ghostwriter
+libreoffice-fresh
+zathura
+zathura-pdf-mupdf
+mpv
+fuse2                # official Obsidian AppImage
+cryptsetup
+networkmanager
+usb_modeswitch
+usbmuxd
+libimobiledevice
