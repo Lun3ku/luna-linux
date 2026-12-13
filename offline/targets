@@ -3,5 +3,6 @@ linux
 linux-headers
 luna-base
 luna-cli
+tlp-pd
 luna-desktop
 luna-offline

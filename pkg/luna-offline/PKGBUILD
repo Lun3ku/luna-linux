@@ -6,18 +6,24 @@ pkgdesc="Luna Offline desktop applications and removable-media updates"
 arch=('any')
 url="https://github.com/Lun3ku/luna-linux"
 license=('GPL-3.0-or-later')
+install=luna-offline.install
+backup=('etc/tlp.d/20-luna-battery.conf')
 depends=($(grep -vE '^[[:space:]]*(#|$)' "$startdir/depends.txt" | awk '{print $1}'))
 source=('luna-offline-update' 'luna-install-obsidian' 'luna-obsidian' 'obsidian.desktop'
-        'pacman-offline.conf' '01-luna-offline.preset' '10-luna-offline.conf')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+        'pacman-offline.conf' '01-luna-offline.preset' '10-luna-offline.conf'
+        '02-luna-field-tools.preset' '20-luna-battery.conf' 'luna-install-docsets')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm755 "$srcdir/luna-offline-update" "$pkgdir/usr/bin/luna-offline-update"
   install -Dm755 "$srcdir/luna-install-obsidian" "$pkgdir/usr/bin/luna-install-obsidian"
   install -Dm755 "$srcdir/luna-obsidian" "$pkgdir/usr/bin/luna-obsidian"
+  install -Dm755 "$srcdir/luna-install-docsets" "$pkgdir/usr/bin/luna-install-docsets"
   install -Dm644 "$srcdir/obsidian.desktop" "$pkgdir/usr/share/luna/offline/obsidian.desktop"
   install -Dm644 "$srcdir/pacman-offline.conf" "$pkgdir/usr/share/luna/offline/pacman.conf"
   install -Dm644 "$srcdir/01-luna-offline.preset" "$pkgdir/usr/lib/systemd/system-preset/01-luna-offline.preset"
+  install -Dm644 "$srcdir/02-luna-field-tools.preset" "$pkgdir/usr/lib/systemd/system-preset/02-luna-field-tools.preset"
+  install -Dm644 "$srcdir/20-luna-battery.conf" "$pkgdir/etc/tlp.d/20-luna-battery.conf"
   install -Dm644 "$srcdir/10-luna-offline.conf" "$pkgdir/usr/lib/NetworkManager/conf.d/10-luna-offline.conf"
   install -d "$pkgdir/etc/systemd/system"
   while read -r action unit; do

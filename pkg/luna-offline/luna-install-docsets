@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Install docset archives into Zeal's writable library from local media."""
+
+import argparse
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+
+
+def install_archive(archive: Path, storage: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix=".luna-docset-", dir=storage) as temp:
+        stage = Path(temp)
+        with tarfile.open(archive, mode="r:*") as source:
+            source.extractall(stage, filter="data")
+
+        candidates = [
+            path
+            for path in stage.glob("*.docset")
+            if path.is_dir() and not path.is_symlink()
+        ]
+        if len(candidates) != 1:
+            raise ValueError(f"{archive.name} must contain one .docset directory")
+        docset = candidates[0]
+        contents = docset / "Contents"
+        if not (contents / "Info.plist").is_file() or not (
+            contents / "Resources" / "docSet.dsidx"
+        ).is_file():
+            raise ValueError(f"{archive.name} is missing the Zeal index or metadata")
+
+        destination = storage / docset.name
+        if destination.exists() or destination.is_symlink():
+            print(f"Already present: {docset.name}")
+            return
+        docset.rename(destination)
+        print(f"Installed {docset.name}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    parser.add_argument("--storage", type=Path, default=data_home / "Zeal/Zeal/docsets")
+    parser.add_argument("archives", type=Path, nargs="+")
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.error("run as your desktop user")
+    try:
+        storage = args.storage.expanduser()
+        storage.mkdir(parents=True, exist_ok=True)
+        for archive in args.archives:
+            install_archive(archive, storage)
+    except (OSError, tarfile.TarError, ValueError) as error:
+        print(f"luna-install-docsets: {error}", file=sys.stderr)
+        return 1
+    print("Open Zeal to search the local documentation.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
