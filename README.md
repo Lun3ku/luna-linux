@@ -7,6 +7,8 @@ quality-of-life features only.
 
 `NAME="Luna Linux"`, `ID=luna`.
 
+Luna Offline installs and updates without Internet access. See the [installation and build instructions](offline/README.md).
+
 ## Build environment
 
 Luna is not built on Windows but inside a separate Arch WSL distribution named

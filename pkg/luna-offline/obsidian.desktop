@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Obsidian
+Comment=Open a local Markdown vault
+Exec=/usr/bin/luna-obsidian
+Icon=accessories-text-editor
+Terminal=false
+Categories=Office;

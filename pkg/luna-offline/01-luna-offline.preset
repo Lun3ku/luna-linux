@@ -1,0 +1,6 @@
+disable reflector.service
+disable reflector.timer
+disable fwupd-refresh.timer
+disable systemd-timesyncd.service
+disable archlinux-keyring-wkd-sync.timer
+disable NetworkManager-wait-online.service

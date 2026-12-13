@@ -48,6 +48,33 @@ install -d "$LUNA_WORK/src/iso/airootfs/etc"
 sed "s|^Server = file:///var/luna/repo|Server = file:///$REPO_ON_ISO|"   "$LUNA_SRC/iso/pacman.conf" > "$LUNA_WORK/src/iso/airootfs/etc/pacman.conf"
 grep -q "file:///$REPO_ON_ISO" "$LUNA_WORK/src/iso/airootfs/etc/pacman.conf"   || die "Failed to substitute the repository path in pacman.conf"
 
+if [[ -n ${LUNA_OFFLINE_REPO:-} ]]; then
+    overlay=$LUNA_WORK/src/iso/airootfs
+    offline=/usr/share/luna/offline
+    bash "$SCRIPT_DIR/check-repo.sh" "$LUNA_OFFLINE_REPO" luna-offline
+    gpgv --keyring "$LUNA_SRC/pkg/luna-keyring/luna.gpg" \
+        "$LUNA_OFFLINE_REPO/luna-offline.db.sig" "$LUNA_OFFLINE_REPO/luna-offline.db"
+    msg "Embedding the signed Luna Offline package bundle"
+    rm -r -- "$overlay/$REPO_ON_ISO"
+    install -d "$overlay$offline/repo"
+    rsync -a --chmod=D755,F644 "$LUNA_OFFLINE_REPO/" "$overlay$offline/repo/"
+    install -m 644 "$LUNA_SRC/offline/targets" "$overlay$offline/targets"
+    sed "s|file:///run/luna-offline-repo|file://$offline/repo|" \
+        "$LUNA_SRC/pkg/luna-offline/pacman-offline.conf" > "$overlay/etc/luna-offline-install.conf"
+    cp -- "$overlay/etc/luna-offline-install.conf" "$overlay/etc/pacman.conf"
+    touch "$overlay/etc/luna-offline"
+    install -Dm644 "$LUNA_SRC/pkg/luna-offline/10-luna-offline.conf" \
+        "$overlay/etc/NetworkManager/conf.d/10-luna-offline.conf"
+    rm -f -- "$overlay/etc/systemd/system/"{multi-user.target.wants/{choose-mirror,sshd}.service,sysinit.target.wants/systemd-time-wait-sync.service}
+    while read -r action unit; do
+        rm -f -- "$overlay/etc/systemd/system/sysinit.target.wants/$unit"
+        ln -sfn /dev/null "$overlay/etc/systemd/system/$unit"
+    done < "$LUNA_SRC/pkg/luna-offline/01-luna-offline.preset"
+    for boot_config in "$LUNA_WORK/src/iso/"{grub,syslinux}/*.cfg; do
+        sed -i 's/Luna Linux/Luna Offline/g' "$boot_config"
+    done
+fi
+
 msg "Cleaning the work directory of the previous build"
 rm -rf "${LUNA_WORK:?}/work"
 install -d "$LUNA_WORK/work"

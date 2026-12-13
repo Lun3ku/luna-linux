@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# != 1 )); then
+    printf 'Usage: luna-install-obsidian "/path/to/Obsidian.AppImage"\n' >&2
+    exit 2
+fi
+(( EUID != 0 )) || { echo "Run this from your desktop account." >&2; exit 1; }
+[[ -f $1 && $1 == *.AppImage ]] ||
+    { echo "Pass the official Obsidian x86_64 AppImage saved on your media." >&2; exit 1; }
+
+install -d "$HOME/.local/bin" "$HOME/.local/share/applications"
+install -m 755 -- "$1" "$HOME/.local/bin/luna-obsidian.new"
+mv -fT -- "$HOME/.local/bin/luna-obsidian.new" "$HOME/.local/bin/luna-obsidian"
+install -m 644 /usr/share/luna/offline/obsidian.desktop "$HOME/.local/share/applications/obsidian.desktop"
+echo "Obsidian is available in the application launcher."

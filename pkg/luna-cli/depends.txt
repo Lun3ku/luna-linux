@@ -32,4 +32,3 @@ rsync
 # rather than named in the installer so that the package itself says what it
 # needs. A system with no AUR helper cannot install an AUR helper without
 # building one by hand, which is a silly place to leave somebody.
-yay-bin              # AUR helper

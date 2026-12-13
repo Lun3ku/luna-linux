@@ -4,6 +4,7 @@ set -euo pipefail
 shopt -s nullglob
 
 repo=${1:?usage: bash scripts/check-repo.sh REPO_DIR}
+name=${2:-luna}
 die() { printf 'Invalid Luna repository: %s\n' "$*" >&2; exit 1; }
 
 read_manifest() {
@@ -23,8 +24,8 @@ read_manifest() {
     ' | LC_ALL=C sort
 }
 
-manifest=$(read_manifest "$repo/luna.db.tar.gz") || die "cannot read the package database"
-files_manifest=$(read_manifest "$repo/luna.files.tar.gz") || die "cannot read the file database"
+manifest=$(read_manifest "$repo/$name.db") || die "cannot read the package database"
+files_manifest=$(read_manifest "$repo/$name.files") || die "cannot read the file database"
 [[ $manifest == "$files_manifest" ]] || die "package and file databases differ"
 
 package_count=0
