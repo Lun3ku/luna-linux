@@ -927,12 +927,18 @@ install_all() {
 }
 
 cleanup_target() {
-    local rc=0
-    if swapon --show=NAME --noheadings --raw | grep -Fxq /mnt/swap/swapfile; then
-        swapoff /mnt/swap/swapfile || rc=1
+    local target=${1:-/mnt} rc=0
+    local keyring="$target/etc/pacman.d/gnupg"
+    if swapon --show=NAME --noheadings --raw | grep -Fxq "$target/swap/swapfile"; then
+        swapoff "$target/swap/swapfile" || rc=1
     fi
-    if mountpoint -q /mnt; then
-        umount -R /mnt || rc=1
+    if mountpoint -q "$target"; then
+        # pacstrap -K starts the target's agent from the live system using
+        # this absolute homedir. Its sockets keep the target mount busy.
+        if [[ -d $keyring ]]; then
+            gpgconf --homedir "$keyring" --kill all || true
+        fi
+        umount -R "$target" || rc=1
     fi
     if [[ ${CFG[encrypt]} == yes && -b /dev/mapper/luna ]]; then
         cryptsetup close luna || rc=1

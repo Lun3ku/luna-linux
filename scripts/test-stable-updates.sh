@@ -69,6 +69,18 @@ trap 'rm -rf -- "$scratch"' EXIT
     dialog_status=1
     install_with_gauge
     [[ $(< "$FAILMARK") == *'progress window: 1'* ]]
+
+    target="$scratch/target"
+    mkdir -p "$target/etc/pacman.d/gnupg"
+    swapon() { :; }
+    mountpoint() { [[ $1 == -q && $2 == "$target" ]]; }
+    gpgconf() {
+        [[ $* == "--homedir $target/etc/pacman.d/gnupg --kill all" ]] || return 1
+        agent_stopped=yes
+    }
+    umount() { [[ $1 == -R && $2 == "$target" && $agent_stopped == yes ]]; }
+    agent_stopped=no
+    cleanup_target "$target"
 )
 
 repo="$scratch/repo"
