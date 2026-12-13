@@ -6,7 +6,8 @@
 # depend on them are set by the file_permissions array in profiledef.sh anyway.
 set -euo pipefail
 
-LUNA_SRC=${LUNA_SRC:-/mnt/c/Users/anyah/Documents/Claudes work/luna}
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+LUNA_SRC=${LUNA_SRC:-$(dirname -- "$SCRIPT_DIR")}
 LUNA_WORK=/var/luna
 
 msg() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
@@ -15,6 +16,8 @@ die() { printf '\033[1;31m!!!\033[0m %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "Run as root: wsl -d LunaBuild -u root"
 [[ -d "$LUNA_SRC/iso" ]] || die "Profile not found: $LUNA_SRC/iso"
 command -v mkarchiso >/dev/null || die "archiso is not installed - run scripts/bootstrap-host.sh"
+exec 9>/run/lock/luna-repository.lock
+flock -x 9
 
 msg "Syncing the profile to ext4"
 install -d "$LUNA_WORK"/{src,work,out,repo}
@@ -30,9 +33,7 @@ find "$LUNA_WORK/src/iso/airootfs" -type f \
 # put the luna-* packages on the target disk: pacstrap looks for them in the
 # repositories, and we do not have a server on the network yet.
 REPO_ON_ISO=usr/share/luna/repo
-if [[ -z "$(ls -A "$LUNA_WORK/repo" 2>/dev/null)" ]]; then
-  die "Repository $LUNA_WORK/repo is empty - run scripts/build-pkgs.sh first"
-fi
+bash "$SCRIPT_DIR/check-repo.sh" "$LUNA_WORK/repo" || die "Run scripts/build-pkgs.sh to prepare the Luna repository"
 msg "Placing the luna repository into the image ($REPO_ON_ISO)"
 install -d "$LUNA_WORK/src/iso/airootfs/$REPO_ON_ISO"
 rsync -a --delete --no-perms --no-owner --no-group --chmod=D755,F644   "$LUNA_WORK/repo/" "$LUNA_WORK/src/iso/airootfs/$REPO_ON_ISO/"

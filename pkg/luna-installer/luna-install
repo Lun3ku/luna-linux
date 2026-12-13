@@ -36,7 +36,7 @@ REPO_URL='https://lun3ku.github.io/luna-linux/$arch'
 
 # The user's answers are collected here.
 declare -A CFG=(
-    [disk]="" [esp]="" [root]="" [scheme]=""
+    [disk]="" [esp]="" [espformat]="no" [root]="" [scheme]=""
     [hostname]="luna" [user]="" [password]=""
     [timezone]="UTC" [keymap]="us" [kernel]="linux" [profile]="desktop"
     # [root] is what gets formatted and mounted; with encryption that is the
@@ -44,11 +44,19 @@ declare -A CFG=(
     # bootloader has to be told to unlock.
     [rootpart]="" [encrypt]="no" [passphrase]=""
     [hibernate]="no" [swapsize]="" [resumeoffset]="" [initstyle]="udev"
-    [nvidia]="no" [nvidiapkg]=""
+    [nvidia]="no"
 )
+declare -a PACKAGES=()
+TEST_MODE=no
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
-die()  { dialog --backtitle "$BACKTITLE" --title "Error" --msgbox "$1" 10 64; exit 1; }
+die()  { test_signal FAILED; dialog --backtitle "$BACKTITLE" --title "Error" --msgbox "$1" 10 64; exit 1; }
+
+test_signal() {
+    if [[ $TEST_MODE == yes ]]; then
+        printf 'LUNA_TEST_%s\n' "$1" > /dev/ttyS0 || true
+    fi
+}
 
 # A wrapper around dialog: one consistent style, and the text returned
 # without stray quoting.
@@ -77,6 +85,12 @@ require_root() {
 }
 
 is_uefi() { [[ -d /sys/firmware/efi/efivars ]]; }
+
+target_in_use() {
+    local devices
+    devices=$(lsblk -nrpo TYPE,MOUNTPOINTS "$1") || return 0
+    grep -qE '^[^[:space:]]+[[:space:]]+[^[:space:]]|^(crypt|lvm|raid[^ ]*|mpath)([[:space:]]|$)' <<< "$devices"
+}
 
 # Two independent signs, because either can be missing on its own: a battery
 # in /sys, and the chassis type the firmware reports through DMI. Used only to
@@ -112,23 +126,18 @@ has_nvidia() {
     return 1
 }
 
-# Which driver package suits the card that is actually in the machine.
-#
-# NVIDIA requires the open kernel modules from the 50xx series on, recommends
-# them for Turing and Ampere, and does not support them at all on anything
-# older. Device ids from Turing onwards start at 0x1e00, which is the only
-# thing here that can be read without the driver already being loaded.
-# https://wiki.hypr.land/Nvidia/
-nvidia_driver() {
+has_modern_nvidia() {
     local dev id
     for dev in "$PCI_DEVICES"/*; do
         [[ -r $dev/class && -r $dev/vendor && -r $dev/device ]] || continue
         [[ $(< "$dev/class") == 0x03* ]] || continue
         [[ $(< "$dev/vendor") == 0x10de ]] || continue
         id=$(< "$dev/device")
-        if (( id >= 0x1e00 )); then echo nvidia-open-dkms; return; fi
+        # Older device IDs must never select the removed Arch nvidia-dkms.
+        # The ID is only a hint, so the open modules are an explicit opt-in.
+        [[ $id =~ ^0x[[:xdigit:]]{4}$ ]] && (( id >= 0x1e00 )) && return 0
     done
-    echo nvidia-dkms
+    return 1
 }
 
 #---------------------------------------------------------------------------
@@ -141,8 +150,9 @@ screen_welcome() {
 Luna Linux installer.\n\n\
 Firmware mode detected: ${mode}\n\n\
 This will guide you through installing Luna onto a disk.\n\
-Nothing is written until you confirm on the summary screen.\n" 14 64
-    cancel_guard $?
+Installation starts after the final confirmation. In manual mode,\n\
+cfdisk writes partition-table changes when you select Write.\n" 14 64 \
+        || cancel_guard $?
 }
 
 # The installation downloads its packages, so without a network it cannot
@@ -180,7 +190,7 @@ screen_keymap() {
     local sel
     sel=$(d --title "Keyboard layout" --menu "\nConsole keymap:" 14 60 4 \
         us "US English" \
-        us,ru "US + Russian" \
+        ru "Russian" \
         de "German" \
         fr "French") || cancel_guard $?
     CFG[keymap]=$sel
@@ -209,12 +219,12 @@ screen_timezone() {
 }
 
 screen_disk() {
-    local items=() name size model
+    local items=() name size type ro model
     # Real disks only: no partitions, no CD-ROM and no loop devices of the image.
-    while read -r name size model; do
-        items+=("/dev/$name" "$size  ${model:-unknown}")
-    done < <(lsblk -dpno NAME,SIZE,MODEL --nodeps 2>/dev/null \
-             | sed 's|/dev/||' | grep -vE '^(loop|sr|ram)')
+    while read -r name size type ro model; do
+        [[ $type == disk && $ro == 0 ]] || continue
+        items+=("$name" "$size  ${model:-unknown}")
+    done < <(lsblk -dpno NAME,SIZE,TYPE,RO,MODEL 2>/dev/null)
 
     [[ ${#items[@]} -gt 0 ]] || die "No disks found.\n\nIf this is a virtual machine, check that a disk is attached."
 
@@ -228,6 +238,7 @@ screen_scheme() {
         manual "Partition manually with cfdisk") || cancel_guard $?
 
     if [[ ${CFG[scheme]} == auto ]]; then
+        target_in_use "${CFG[disk]}" && die "The disk or one of its partitions is in use."
         ask --title "Confirm erase" --defaultno --yes-label "Erase" --no-label "Back" \
             --yesno "\nEVERYTHING on ${CFG[disk]} will be destroyed.\n\nContinue?" 10 60 \
             || { screen_scheme; return; }
@@ -236,21 +247,29 @@ screen_scheme() {
 
 # Manual partitioning: hand cfdisk to the user, then ask what is what.
 screen_manual_partitions() {
-    d --title "cfdisk" --msgbox "\n\
-cfdisk will open now for ${CFG[disk]}.\n\n\
-Create at least:\n\
-  - an EFI System partition, 1 GiB (UEFI only)\n\
-  - a partition for the system\n\n\
-Remember to choose Write before quitting." 15 64
-    clear
-    cfdisk "${CFG[disk]}" || true
-    partprobe "${CFG[disk]}" 2>/dev/null || true
-    sleep 1
+    if ask --title "Manual partitioning" --defaultno --yes-label "Edit in cfdisk" \
+            --no-label "Use existing" --yesno "\nEdit partitions on ${CFG[disk]}?\n\n\
+Choosing Write in cfdisk changes the partition table immediately.\n\
+For UEFI, leave an EFI System partition and a separate root partition." 12 70; then
+        target_in_use "${CFG[disk]}" && die "Unmount the disk's partitions before editing its layout."
+        clear
+        cfdisk "${CFG[disk]}" || die "cfdisk failed for ${CFG[disk]}."
+        partprobe "${CFG[disk]}" || die "The kernel could not reread the partition table."
+        udevadm settle || die "The partition devices did not become ready."
+    fi
 
-    local parts=() name size fstype
-    while read -r name size fstype; do
-        parts+=("$name" "$size  ${fstype:-no filesystem}")
-    done < <(lsblk -pnlo NAME,SIZE,FSTYPE "${CFG[disk]}" | tail -n +2)
+    local parts=() efis=() name size type ro parttype fstype
+    local -A filesystems=()
+    while read -r name size type ro parttype fstype; do
+        [[ $type == part && $ro == 0 ]] || continue
+        case ${parttype,,} in
+            c12a7328-f81f-11d2-ba4b-00a0c93ec93b|0xef)
+                efis+=("$name" "$size  ${fstype:-no filesystem}")
+                filesystems[$name]=$fstype ;;
+            21686148-6449-6e6f-744e-656564454649) ;;
+            *) parts+=("$name" "$size  ${fstype:-no filesystem}") ;;
+        esac
+    done < <(lsblk -pnlo NAME,SIZE,TYPE,RO,PARTTYPE,FSTYPE "${CFG[disk]}")
 
     [[ ${#parts[@]} -gt 0 ]] || die "No partitions found on ${CFG[disk]}."
 
@@ -258,9 +277,17 @@ Remember to choose Write before quitting." 15 64
         18 70 6 "${parts[@]}") || cancel_guard $?
 
     if is_uefi; then
-        CFG[esp]=$(d --title "EFI partition" --menu "\nWhich partition is the EFI System Partition?\n\nIt will be formatted as FAT32." \
-            18 70 6 "${parts[@]}") || cancel_guard $?
-        [[ ${CFG[esp]} != "${CFG[root]}" ]] || die "EFI and root cannot be the same partition."
+        [[ ${#efis[@]} -gt 0 ]] || die "Create an EFI System partition on ${CFG[disk]} first."
+        CFG[esp]=$(d --title "EFI partition" --menu "\nChoose the EFI System Partition. Existing FAT files will be kept." \
+            18 70 6 "${efis[@]}") || cancel_guard $?
+        case ${filesystems[${CFG[esp]}]} in
+            vfat) ;;
+            '') CFG[espformat]=yes ;;
+            *) die "The selected EFI partition must be FAT or have no filesystem." ;;
+        esac
+    elif [[ $(lsblk -dnro PTTYPE "${CFG[disk]}") == gpt ]] &&
+        ! lsblk -nrpo PARTTYPE "${CFG[disk]}" | grep -ixq '21686148-6449-6e6f-744e-656564454649'; then
+        die "BIOS boot on a GPT disk requires a BIOS boot partition."
     fi
 }
 
@@ -281,7 +308,7 @@ screen_encryption() {
     local p1 p2
     while :; do
         p1=$(d --title "Disk passphrase" --insecure --passwordbox \
-            "\nThis is asked at every boot:" 10 66) || cancel_guard $?
+            "\nThis is asked at every boot. Use characters you can type\nwith GRUB's default US keyboard layout:" 11 66) || cancel_guard $?
         p2=$(d --title "Disk passphrase" --insecure --passwordbox \
             "\nRepeat it:" 10 66) || cancel_guard $?
         [[ -n $p1 && $p1 == "$p2" ]] && break
@@ -363,9 +390,12 @@ screen_graphics() {
     # machine with an NVIDIA card in it.
     [[ ${CFG[profile]} == desktop ]] || return 0
     has_nvidia || return 0
-    CFG[nvidiapkg]=$(nvidia_driver)
-    if ask --title "Graphics" --yes-label "Install" --no-label "Use nouveau" \
-            --yesno "\nAn NVIDIA card was found.\n\nHyprland runs on the open-source nouveau driver, but slowly,\nand on the newest cards barely at all. The proprietary driver\nis what gives the card its real performance.\n\nThe package is ${CFG[nvidiapkg]}. It is built for your kernel\nduring the installation, which adds a few minutes to it.\n\nInstall the proprietary driver?" 17 72; then
+    if ! has_modern_nvidia; then
+        d --title "Graphics" --msgbox "\nThis NVIDIA card will use nouveau.\n\nArch's current NVIDIA kernel modules require Turing or newer." 10 70
+        return 0
+    fi
+    if ask --title "Graphics" --defaultno --yes-label "Install" --no-label "Use nouveau" \
+            --yesno "\nInstall nvidia-open-dkms for a supported NVIDIA GPU?\n\nThe open NVIDIA kernel modules require Turing or newer.\nIf you are unsure, keep the default driver." 13 72; then
         CFG[nvidia]=yes
     else
         CFG[nvidia]=no
@@ -384,7 +414,7 @@ screen_summary() {
     local gfx=""
     if has_nvidia; then
         if [[ ${CFG[nvidia]} == yes ]]; then
-            gfx="  Graphics    ${CFG[nvidiapkg]}\n"
+            gfx="  Graphics    nvidia-open-dkms\n"
         else
             gfx="  Graphics    nouveau, the open-source driver\n"
         fi
@@ -396,7 +426,14 @@ screen_summary() {
         layout="whole disk, erased"
     else
         layout="root ${CFG[root]}${CFG[esp]:+, EFI ${CFG[esp]}}"
+        if [[ -n ${CFG[esp]} ]]; then
+            local esp_action="keep existing FAT filesystem"
+            [[ ${CFG[espformat]} == no ]] || esp_action="format as FAT32"
+            layout+="\n  EFI action  $esp_action"
+            h=$((h + 1))
+        fi
     fi
+    test_signal SUMMARY
     ask --title "Ready to install" --defaultno --yes-label "Install" --no-label "Cancel" --yesno "\n\
   Disk        ${CFG[disk]}\n\
   Layout      ${layout}\n\
@@ -411,8 +448,8 @@ ${gfx}\
   User        ${CFG[user]}\n\
   Time zone   ${CFG[timezone]}\n\
   Keymap      ${CFG[keymap]}\n\n\
-Writing starts now. Data on the disk will be lost.\n" $h 66
-    cancel_guard $?
+Installing writes the layout described above. The root filesystem\n\
+will be erased.\n" $h 66 || cancel_guard $?
 }
 
 #---------------------------------------------------------------------------
@@ -436,7 +473,6 @@ on_error() {
     log "UNEXPECTED FAILURE: exit $rc at line $line"
     [[ -f $FAILMARK ]] || echo "unexpected error at line $line (exit $rc)" > "$FAILMARK"
 }
-trap 'on_error $? $LINENO' ERR
 
 # Any failed command stops the installation and leaves a clear trace in the log.
 # Inside the gauge pipeline an ordinary set -e would not fire.
@@ -473,6 +509,7 @@ do_partition() {
         run sgdisk -n 1:0:+1G -t 1:ef00 -c 1:"EFI System" "$d"
         run sgdisk -n 2:0:0    -t 2:8304 -c 2:"Luna root" "$d"
         CFG[esp]=$(part_of "$d" 1)
+        CFG[espformat]=yes
         CFG[rootpart]=$(part_of "$d" 2)
     else
         # GPT + GRUB on BIOS needs a separate partition for the bootloader image.
@@ -481,7 +518,7 @@ do_partition() {
         CFG[rootpart]=$(part_of "$d" 2)
     fi
     run partprobe "$d"
-    sleep 2
+    run udevadm settle
     do_encrypt
 }
 
@@ -516,7 +553,7 @@ do_format() {
     # the two names have to be brought back together here.
     [[ -n ${CFG[rootpart]} ]] || CFG[rootpart]=${CFG[root]}
 
-    [[ -n ${CFG[esp]} ]] && run mkfs.fat -F32 -n LUNA_EFI "${CFG[esp]}"
+    [[ ${CFG[espformat]} == yes ]] && run mkfs.fat -F32 -n LUNA_EFI "${CFG[esp]}"
     run mkfs.btrfs -f -L Luna "${CFG[root]}"
 
     # The subvolumes are created on the bare root, then remounted by subvol.
@@ -560,16 +597,16 @@ do_mount() {
     return 0
 }
 
-do_pacstrap() {
-    local pkgs=(base "${CFG[kernel]}" "${CFG[kernel]}-headers"
+select_packages() {
+    PACKAGES=(base "${CFG[kernel]}" "${CFG[kernel]}-headers"
                 luna-keyring luna-release luna-base luna-cli)
     # luna-apps is separate from luna-desktop because of its weight: a browser,
     # the viewers and cups come to some 270 MiB, which is why they are
     # installed onto the disk rather than carried on the image.
-    [[ ${CFG[profile]} == desktop ]] && pkgs+=(luna-desktop luna-apps)
+    [[ ${CFG[profile]} == desktop ]] && PACKAGES+=(luna-desktop luna-apps)
     # The encrypt hook of mkinitcpio comes from cryptsetup, and without it on
     # the target the initramfs cannot open the container it just created.
-    [[ ${CFG[encrypt]} == yes ]] && pkgs+=(cryptsetup)
+    [[ ${CFG[encrypt]} == yes ]] && PACKAGES+=(cryptsetup)
 
     # The NVIDIA driver, when the card is there and the answer was yes. The
     # DKMS variant, so the module is rebuilt for whichever kernel is running;
@@ -578,16 +615,32 @@ do_pacstrap() {
     # EGL and Wayland speak to each other, and libva-nvidia-driver is hardware
     # video decoding. https://wiki.hypr.land/Nvidia/
     if [[ ${CFG[nvidia]} == yes ]]; then
-        pkgs+=("${CFG[nvidiapkg]}" nvidia-utils egl-wayland libva-nvidia-driver)
+        PACKAGES+=(nvidia-open-dkms nvidia-utils egl-wayland libva-nvidia-driver)
     fi
 
     # The microcode matches the actual CPU vendor: the other one would merely
     # take up space and confuse the bootloader output.
-    if grep -qi 'GenuineIntel' /proc/cpuinfo; then pkgs+=(intel-ucode)
-    elif grep -qi 'AuthenticAMD' /proc/cpuinfo; then pkgs+=(amd-ucode); fi
+    if grep -qi 'GenuineIntel' /proc/cpuinfo; then PACKAGES+=(intel-ucode)
+    elif grep -qi 'AuthenticAMD' /proc/cpuinfo; then PACKAGES+=(amd-ucode); fi
+}
 
-    log "pacstrap packages: ${pkgs[*]}"
-    run pacstrap -K -C /etc/pacman.conf /mnt "${pkgs[@]}"
+preflight_packages() {
+    # Use an empty target so dependencies installed only on the live ISO do
+    # not make the dry run pass. No changes are made to the selected disk.
+    local db rc=0
+    db=$(mktemp -d /run/luna-preflight.XXXXXXXX)
+    chmod 755 "$db"
+    d --title "Checking packages" --infobox "\nChecking package repositories and dependencies..." 7 70
+    pacman --dbpath "$db" --logfile "$LOG" -Sy --noconfirm >>"$LOG" 2>&1 &&
+        pacman --dbpath "$db" --logfile "$LOG" -Sp --noconfirm -- "${PACKAGES[@]}" >>"$LOG" 2>&1 || rc=$?
+    rm -rf -- "$db"
+    (( rc == 0 )) || die "The selected packages could not be resolved. See $LOG."
+}
+
+do_pacstrap() {
+
+    log "pacstrap packages: ${PACKAGES[*]}"
+    run pacstrap -K -C /etc/pacman.conf /mnt "${PACKAGES[@]}"
 
     # The Luna key in the target keyring. The luna-keyring scriptlet has done
     # this already, but only if pacman-key had appeared in /mnt by the time it
@@ -659,9 +712,10 @@ do_configure() {
     else
     runsh "sed -i '/^HOOKS=/ s/ udev / udev plymouth /' /mnt/etc/mkinitcpio.conf"
     fi
-    # Booting into a snapshot without grub-btrfs-overlayfs gives a read-only
-    # system; overlayfs makes it usable for repairs. It goes last.
+    # luna-base translates this hook to the right implementation for the
+    # target's initramfs. Only snapshot menu entries get the overlay argument.
     runsh "sed -i '/^HOOKS=/ s/)$/ grub-btrfs-overlayfs)/' /mnt/etc/mkinitcpio.conf"
+    run arch-chroot /mnt /usr/lib/luna/configure-snapshot-boot
 
     if [[ ${CFG[encrypt]} == yes ]]; then
         # Unlocking after block, when the device exists, and before the root
@@ -698,15 +752,6 @@ do_configure() {
         fi
     runsh "sed -i 's|^FILES=.*|FILES=(/crypto_keyfile.bin)|' /mnt/etc/mkinitcpio.conf"
 
-        # In the systemd style the unlocking is described by /etc/crypttab,
-        # not by kernel parameters. x-initrd.attach is what makes sd-encrypt
-        # copy the line into the initramfs.
-        if [[ ${CFG[initstyle]} == systemd ]]; then
-            local luksuuid
-            luksuuid=$(blkid -s UUID -o value "${CFG[rootpart]}")
-            printf 'luna UUID=%s /crypto_keyfile.bin x-initrd.attach\n' "$luksuuid" >> /mnt/etc/crypttab
-            log "crypttab: luna UUID=$luksuuid"
-        fi
     fi
 
     # Early KMS for NVIDIA: the modules load inside the initramfs instead of
@@ -793,14 +838,17 @@ do_bootloader() {
     # assignment is enough: the file is sourced, so the last one wins and
     # whatever Arch put in the first is left alone.
     local -a extra=()
-    # Only the udev style needs the container described on the kernel command
-    # line. In the systemd style /etc/crypttab does that job, and grub-mkconfig
-    # writes root= from the mounted filesystem by itself.
-    if [[ ${CFG[encrypt]} == yes && ${CFG[initstyle]} == udev ]]; then
+    if [[ ${CFG[encrypt]} == yes ]]; then
         local luksuuid
         luksuuid=$(blkid -s UUID -o value "${CFG[rootpart]}")
-        extra+=("cryptdevice=UUID=${luksuuid}:luna" "root=/dev/mapper/luna"
-                "cryptkey=rootfs:/crypto_keyfile.bin")
+        # These parameters work even with sd-encrypt versions that do not
+        # read the host's /etc/crypttab when building the initramfs.
+        if [[ ${CFG[initstyle]} == systemd ]]; then
+            extra+=("rd.luks.name=${luksuuid}=luna" "rd.luks.key=${luksuuid}=/crypto_keyfile.bin")
+        else
+            extra+=("cryptdevice=UUID=${luksuuid}:luna" "root=/dev/mapper/luna"
+                    "cryptkey=rootfs:/crypto_keyfile.bin")
+        fi
     fi
     if [[ ${CFG[hibernate]} == yes ]]; then
         local fsuuid
@@ -839,6 +887,21 @@ do_services() {
     # luna-desktop, and preset-all is what applies them, instead of a scatter
     # of systemctl enable calls.
     run arch-chroot /mnt systemctl preset-all
+    if [[ $TEST_MODE == yes ]]; then
+        cat > /mnt/etc/systemd/system/luna-test-boot.service <<'EOF'
+[Unit]
+Description=Report an installed Luna system reaching multi-user mode in the test VM
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sh -c 'echo LUNA_TEST_BOOTED > /dev/ttyS0'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        run systemctl --root=/mnt enable luna-test-boot.service
+    fi
 }
 
 install_all() {
@@ -863,19 +926,64 @@ install_all() {
     sleep 1
 }
 
+cleanup_target() {
+    local rc=0
+    if swapon --show=NAME --noheadings --raw | grep -Fxq /mnt/swap/swapfile; then
+        swapoff /mnt/swap/swapfile || rc=1
+    fi
+    if mountpoint -q /mnt; then
+        umount -R /mnt || rc=1
+    fi
+    if [[ ${CFG[encrypt]} == yes && -b /dev/mapper/luna ]]; then
+        cryptsetup close luna || rc=1
+    fi
+    return "$rc"
+}
+
+install_with_gauge() {
+    # A conditional around the pipeline would disable errexit inside the
+    # worker. Keep it enabled there and collect both exit statuses here.
+    set +e
+    trap - ERR
+    (set -e; trap 'on_error $? $LINENO' ERR; install_all) | \
+        dialog --backtitle "$BACKTITLE" --title "Installing Luna" \
+        --gauge "\nPreparing..." 10 70 0
+    local -a status=("${PIPESTATUS[@]}")
+    set -e
+    trap 'on_error $? $LINENO' ERR
+
+    if (( status[0] != 0 || status[1] != 0 )) || [[ -f $FAILMARK ]]; then
+        if [[ ! -f $FAILMARK ]]; then
+            printf 'Installer exited with %s (progress window: %s).\n' "${status[@]}" > "$FAILMARK"
+        fi
+    fi
+}
+
 #---------------------------------------------------------------------------
 # Main sequence
 #---------------------------------------------------------------------------
 
 main() {
     require_root
+    if [[ -c /dev/ttyS0 && -r /sys/class/dmi/id/product_serial ]] &&
+        [[ $(< /sys/class/dmi/id/product_serial) == luna-install-test ]]; then
+        TEST_MODE=yes
+    fi
+    # Keep the descriptor open through the wizard, partitioning and cleanup.
+    exec 9>/run/lock/luna-install.lock
+    flock -n 9 || die "Another Luna installer is already running."
+    if findmnt -rn -o TARGET | awk '$0 == "/mnt" || index($0, "/mnt/") == 1 { found = 1 } END { exit !found }'; then
+        die "Unmount the filesystems under /mnt before starting the installer."
+    fi
     : > "$LOG"
     log "luna-install started"
+    trap 'on_error $? $LINENO' ERR
 
+    test_signal READY
     screen_welcome
     screen_network
     screen_keymap
-    loadkeys "${CFG[keymap]%%,*}" 2>/dev/null || true
+    loadkeys "${CFG[keymap]}" 2>/dev/null || true
     screen_timezone
     screen_disk
     screen_scheme
@@ -888,32 +996,49 @@ main() {
     screen_profile
     screen_graphics
     screen_summary
+    select_packages
+    preflight_packages
+    if [[ ${CFG[scheme]} == auto ]]; then
+        target_in_use "${CFG[disk]}" && die "The selected disk is in use."
+    else
+        target_in_use "${CFG[root]}" && die "The selected root partition is in use."
+        if [[ -n ${CFG[esp]} ]] && target_in_use "${CFG[esp]}"; then
+            die "The selected EFI partition is in use."
+        fi
+        if [[ ${CFG[espformat]} == yes ]]; then
+            local signatures
+            signatures=$(wipefs --no-act --noheadings --output TYPE "${CFG[esp]}") ||
+                die "Could not check the selected EFI partition."
+            [[ -z $signatures ]] || die "The selected EFI partition contains an existing filesystem signature."
+        fi
+    fi
+    if [[ ${CFG[encrypt]} == yes && -e /dev/mapper/luna ]]; then
+        die "The /dev/mapper/luna mapping is already in use."
+    fi
 
-    install_all | dialog --backtitle "$BACKTITLE" --title "Installing Luna" \
-        --gauge "\nPreparing..." 10 70 0
-
+    install_with_gauge
     if [[ -f $FAILMARK ]]; then
-        local what; what=$(cat "$FAILMARK")
+        test_signal FAILED
+        local what
+        what=$(< "$FAILMARK")
+        cleanup_target >>"$LOG" 2>&1 || log "Could not fully unmount the installation target."
         d --title "Installation failed" --msgbox "\n\
 The step below did not finish:\n\n  ${what}\n\n\
-The full log is at ${LOG}\n\
-Nothing was changed after that point." 14 68
+The full log is at ${LOG}." 14 68 || true
         clear
         echo "Installation failed. See $LOG"
         tail -n 20 "$LOG"
         exit 1
     fi
 
-    ask --title "Installation complete" --yes-label "Reboot" --no-label "Stay here" --yesno "\n\
+    test_signal COMPLETE
+    if ask --title "Installation complete" --yes-label "Reboot" --no-label "Stay here" --yesno "\n\
 Luna Linux is installed on ${CFG[disk]}.\n\n\
-On the next boot you will be greeted by the login screen.\n\
-Log in as ${CFG[user]}.\n\n\
+On the next boot, log in as ${CFG[user]}.\n\n\
 Remove the installation medium before rebooting.\n\n\
-Reboot now?" 16 66
-
-    if [[ $? -eq 0 ]]; then
+Reboot now?" 16 66; then
         clear
-        umount -R /mnt 2>/dev/null || true
+        cleanup_target >>"$LOG" 2>&1 || die "Could not unmount the installation target. See $LOG."
         systemctl reboot
     else
         clear
@@ -922,4 +1047,6 @@ Reboot now?" 16 66
     fi
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

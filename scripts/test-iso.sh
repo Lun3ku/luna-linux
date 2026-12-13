@@ -10,6 +10,7 @@
 #   --vnc     (default) VNC + websocket, watch it through scripts/vm-view.sh
 #   --gtk     a WSLg window; on some systems the window never appears
 #   --serial  no graphics, output goes to the current terminal
+#   --automated  fresh installation disk and guest status over serial
 #
 # Other:
 #   --reset-nvram  clear the UEFI variables before starting. Needed when the
@@ -30,7 +31,7 @@
 set -euo pipefail
 
 LUNA_WORK=/var/luna
-DISK="$LUNA_WORK/test-disk.qcow2"
+DISK=${LUNA_TEST_DISK:-$LUNA_WORK/test-disk.qcow2}
 QMP_SOCK="$LUNA_WORK/qmp.sock"
 GUEST_LOG="$LUNA_WORK/guest.log"
 DISK_SIZE=${DISK_SIZE:-32G}
@@ -44,6 +45,7 @@ die() { printf '\033[1;31m!!!\033[0m %s\n' "$*" >&2; exit 1; }
 
 MODE=live
 SCREEN=vnc
+AUTOMATED=no
 for a in "$@"; do
   case "$a" in
     --install)        MODE=install ;;
@@ -53,9 +55,15 @@ for a in "$@"; do
     --reset-nvram)    RESET_NVRAM=1 ;;
     --gtk)            SCREEN=gtk ;;
     --serial)         SCREEN=serial ;;
+    --automated)      AUTOMATED=yes ;;
     *) die "Unknown argument: $a" ;;
   esac
 done
+if [[ $AUTOMATED == yes ]]; then
+  [[ $MODE == install && $SCREEN != serial ]] || die "--automated requires --install and a graphical screen"
+  DISK=${LUNA_TEST_DISK:-$LUNA_WORK/test-auto.qcow2}
+  [[ ! -e $DISK ]] || die "The automated test requires a fresh disk. Set LUNA_TEST_DISK to a new path."
+fi
 
 ISO=$(ls -t "$LUNA_WORK"/out/*.iso 2>/dev/null | head -n1 || true)
 [[ -n "$ISO" || $MODE == installed ]] || die "No ISO found in $LUNA_WORK/out - run scripts/build-iso.sh first"
@@ -80,6 +88,7 @@ args=(
   -device intel-hda -device hda-duplex
   -qmp "unix:$QMP_SOCK,server=on,wait=off"
 )
+[[ $AUTOMATED == no ]] || args+=(-smbios type=1,serial=luna-install-test)
 
 if [[ -n "${GL:-}" ]]; then
   args+=(-device virtio-vga-gl)
@@ -109,7 +118,11 @@ case "$MODE" in
       rm -f "$VARS"; cp "$OVMF_VARS" "$VARS"
       msg "UEFI variables cleared along with the disk"
     fi
-    args+=(-drive "file=$DISK,if=virtio,format=qcow2" -cdrom "$ISO" -boot d) ;;
+    if [[ $AUTOMATED == yes ]]; then
+      args+=(-drive "file=$DISK,if=virtio,format=qcow2" -cdrom "$ISO" -boot once=d,order=c)
+    else
+      args+=(-drive "file=$DISK,if=virtio,format=qcow2" -cdrom "$ISO" -boot d)
+    fi ;;
   installed)
     [[ -f "$DISK" ]] || die "Disk $DISK does not exist - run test-iso.sh --install first"
     args+=(-drive "file=$DISK,if=virtio,format=qcow2" -boot c) ;;

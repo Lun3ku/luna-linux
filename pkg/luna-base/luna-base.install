@@ -26,6 +26,7 @@ MSG
 
 post_upgrade() {
   _set_plymouth_theme
+  /usr/lib/luna/configure-snapshot-boot || printf '%s\n' 'Luna: could not configure snapshot boot options.' >&2
 }
 
 pre_remove() {

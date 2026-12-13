@@ -17,6 +17,7 @@
 # main and is never touched by this.
 set -euo pipefail
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 SRC=${LUNA_REPO_SRC:-//wsl.localhost/LunaBuild/var/luna/repo}
 REMOTE=${LUNA_REMOTE:-https://github.com/Lun3ku/luna-linux.git}
 BRANCH=${LUNA_REPO_BRANCH:-repo}
@@ -27,7 +28,14 @@ msg() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m!!!\033[0m %s\n' "$*" >&2; exit 1; }
 
 dry=no
-[[ ${1:-} == --dry-run ]] && dry=yes
+case ${1:-} in
+  --dry-run) dry=yes ;;
+  '') ;;
+  *) die "Usage: bash scripts/publish-repo.sh [--dry-run]" ;;
+esac
+(( $# <= 1 )) || die "Usage: bash scripts/publish-repo.sh [--dry-run]"
+[[ $BRANCH != main ]] || die "Refusing to publish packages to the source branch (main)"
+git check-ref-format "refs/heads/$BRANCH" || die "Invalid repository branch: $BRANCH"
 
 [[ -d $SRC ]] || die "No repository at $SRC
        Is LunaBuild running? Try: wsl -d LunaBuild -- true"
@@ -49,28 +57,7 @@ cp -L "$SRC/luna.db.tar.gz"    "$stage/$ARCH/luna.db"
 cp -L "$SRC/luna.files.tar.gz" "$stage/$ARCH/luna.files.tar.gz"
 cp -L "$SRC/luna.files.tar.gz" "$stage/$ARCH/luna.files"
 
-# --- checks, before anything is made public -------------------------------
-if [[ -n $(find "$stage" -type l) ]]; then
-  die "A symlink survived the copy; Pages would serve it as a text file"
-fi
-
-pkgs=$(find "$stage/$ARCH" -name '*.pkg.tar.zst' | wc -l)
-sigs=$(find "$stage/$ARCH" -name '*.pkg.tar.zst.sig' | wc -l)
-(( pkgs > 0 )) || die "No packages to publish"
-(( pkgs == sigs )) || die "$pkgs packages but $sigs signatures"
-
-# The database has to describe exactly the packages being published. A
-# database listing a package that is not there turns every pacman -Syu on
-# every installed machine into a 404.
-indb=$(tar tzf "$stage/$ARCH/luna.db.tar.gz" | grep -c '/desc$' || true)
-(( indb == pkgs )) || die "The database lists $indb packages, $pkgs are being published"
-
-# Signatures are only meaningful if pacman can see them, which for a database
-# built with repo-add --include-sigs means the %PGPSIG% field.
-signed=$(tar xzOf "$stage/$ARCH/luna.db.tar.gz" --wildcards '*/desc' | grep -c '^%PGPSIG%$' || true)
-(( signed == pkgs )) || die "Only $signed of $pkgs packages are signed in the database"
-
-msg "$pkgs packages, all signed, database agrees"
+bash "$SCRIPT_DIR/check-repo.sh" "$stage/$ARCH"
 
 # .nojekyll stops Pages running the files through Jekyll, which would take its
 # own view of what to publish. index.html is there so the address is not a 404
@@ -111,11 +98,24 @@ msg "Building the $BRANCH branch from scratch"
 $(cd "$ARCH" && ls -1 *.pkg.tar.zst | sed 's/-x86_64.pkg.tar.zst$//;s/-any.pkg.tar.zst$//')"
   git remote add origin "$REMOTE"
   if [[ $dry == yes ]]; then
-    msg "--dry-run: not pushing. The branch is ready in $stage"
-    git log --stat -1 | head -30
+    msg "--dry-run: repository validated"
+    git log --stat -1 | sed -n '1,30p'
   else
-    msg "Force-pushing to $REMOTE ($BRANCH)"
-    git push -q -f origin "$BRANCH"
+    ref="refs/heads/$BRANCH"
+    old=$(git ls-remote --refs origin "$ref")
+    old=${old%%$'\t'*}
+    if [[ -n $old ]]; then
+      git fetch -q --no-tags --depth=1 origin "$ref"
+      [[ $(git rev-parse FETCH_HEAD) == "$old" ]] || die "The package branch changed during validation. Run publish again."
+      for archive in "$ARCH"/*.pkg.tar.zst "$ARCH"/*.pkg.tar.zst.sig; do
+        previous=$(git ls-tree --object-only "$old" -- "$archive")
+        if [[ -n $previous && $previous != "$(git hash-object -- "$archive")" ]]; then
+          die "Published file $archive has changed. Bump the package release and rebuild."
+        fi
+      done
+    fi
+    msg "Publishing to $REMOTE ($BRANCH)"
+    git push -q --force-with-lease="$ref:$old" origin "$ref:$ref"
   fi
 )
 

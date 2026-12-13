@@ -14,11 +14,11 @@
 # on this machine, and the backup copy is in E:\Luna-Linux-Keys.
 set -euo pipefail
 
-LUNA_SRC=${LUNA_SRC:-/mnt/c/Users/anyah/Documents/Claudes work/luna}
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+LUNA_SRC=$(cd -- "${LUNA_SRC:-$SCRIPT_DIR/..}" && pwd -P)
 LUNA_WORK=/var/luna
 BUILD="$LUNA_WORK/pkgbuild"
 REPO="$LUNA_WORK/repo"
-REPO_DB="$REPO/luna.db.tar.gz"
 KEYRING_DIR="$LUNA_SRC/pkg/luna-keyring"
 AUR_LIST="$LUNA_SRC/pkg/aur.txt"
 
@@ -27,6 +27,9 @@ die() { printf '\033[1;31m!!!\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "Run as root: wsl -d LunaBuild -u root"
 id -u builder >/dev/null 2>&1 || die "No builder user - run scripts/bootstrap-host.sh"
+[[ ! -e /etc/sudoers.d/99-luna-builder ]] || die "Run the current scripts/bootstrap-host.sh to remove the old builder sudo rule"
+exec 9>/run/lock/luna-repository.lock
+flock -x 9
 
 # --- the signing key --------------------------------------------------------
 # The fingerprint is read from the very file that ships in the luna-keyring
@@ -69,6 +72,7 @@ if (( $# )); then
   # Named on the command line: each one is sorted into the right list, so that
   # build-pkgs.sh yay-bin does what it looks like it should.
   for arg in "$@"; do
+    [[ $arg =~ ^[a-z0-9][a-z0-9_.+-]*$ ]] || die "Invalid package name: $arg"
     if is_aur "$arg"; then aur_names+=("$arg"); else names+=("$arg"); fi
   done
 else
@@ -80,17 +84,26 @@ if [[ -n ${LUNA_SKIP_AUR:-} ]] && (( ${#aur_names[@]} )); then
   aur_names=()
 fi
 
-# The repository is owned by builder because repo-add runs as builder. Root can
-# still write here whenever it needs to.
-install -d -o builder -g builder "$BUILD" "$REPO"
-chown -R builder:builder "$REPO"
+# Work on a private copy and exchange directories only after validation.
+# The old repository stays available if makepkg, signing or repo-add fails.
+install -d -m 755 -o root -g root "$LUNA_WORK" "$BUILD" "$REPO"
+STAGE=$(mktemp -d "$LUNA_WORK/repo-stage.XXXXXXXX")
+trap 'rm -rf -- "$STAGE"' EXIT
+cp -a --reflink=auto "$REPO/." "$STAGE/"
+chmod 700 "$STAGE"
+REPO_DB="$STAGE/luna.db.tar.gz"
+
+source_git() { git -c safe.directory="$LUNA_SRC" -C "$LUNA_SRC" "$@"; }
+if (( ${#names[@]} )); then
+  [[ $(source_git rev-parse --is-shallow-repository) == false ]] || die "Package versions require the full Git history"
+fi
 
 # Moves a freshly built package out of its build directory and into the
 # repository. Shared by both loops below: getting this right for our own
 # packages and wrong for the AUR ones would be a quiet way to end up with
 # unsigned packages in a repository that is supposed to have none.
 publish() { # name build-dir
-  local name=$1 dir=$2 built n
+  local name=$1 dir=$2 built archive
   # The name is matched as <name>-<version> rather than as "the first package
   # file in the directory". makepkg also writes a separate -debug package
   # beside the real one whenever the build host has debug symbols switched on,
@@ -99,33 +112,33 @@ publish() { # name build-dir
   # been. The build reported success and the database counted nine signed
   # packages, while yay simply did not exist. A version always begins with a
   # digit, which is what tells the two names apart.
-  n=$(find "$dir" -maxdepth 1 -name "$name-[0-9]*.pkg.tar.*" ! -name '*.sig' | wc -l)
-  (( n == 1 )) || die "$name: expected one package file, found $n"
-  built=$(find "$dir" -maxdepth 1 -name "$name-[0-9]*.pkg.tar.*" ! -name '*.sig' -printf '%p\n')
-  [[ -n "$built" ]] || die "$name: the package did not build"
-  [[ -f "$built.sig" ]] || die "$name: the package built without a signature"
+  local -a artifacts=()
+  mapfile -d '' -t artifacts < <(sudo -u builder find "$dir" -maxdepth 1 -type f \
+      -name "$name-[0-9]*.pkg.tar.zst" -print0)
+  (( ${#artifacts[@]} == 1 )) || die "$name: expected one package archive, found ${#artifacts[@]}"
+  built=${artifacts[0]}
+  archive=${built##*/}
+  [[ $archive =~ ^[a-zA-Z0-9_@.+-]+\.pkg\.tar\.zst$ ]] || die "Invalid archive name: $archive"
 
-  # Older versions of this same package are removed: otherwise the directory
-  # collects junk, and with it signatures that no longer have an entry in the
-  # database.
-  find "$REPO" -maxdepth 1 -name "$name-[0-9]*.pkg.tar.*" -delete
+  if [[ -f $STAGE/$archive ]]; then
+    msg "  -> keeping already signed $archive"
+    return
+  fi
+  find "$STAGE" -maxdepth 1 -name "$name-[0-9]*.pkg.tar.*" -delete
 
-  install -o builder -g builder -m644 "$built"     "$REPO/"
-  install -o builder -g builder -m644 "$built.sig" "$REPO/"
-
-  # The previous build's copy has to be dropped from pacman's cache. Rebuilding
-  # does not change the package version but does change its contents, so pacman
-  # finds a file with the expected name in the cache, checks it against the new
-  # signature and declares it corrupted. An image build has already failed this
-  # way.
-  rm -f "/var/cache/pacman/pkg/$(basename "$built")" "/var/cache/pacman/pkg/$(basename "$built").sig"
-
-  msg "  -> $(basename "$built") + signature"
+  # Read the source with the build user's permissions. Only this root-owned
+  # staging directory receives the signed copy.
+  sudo -u builder cat -- "$built" > "$STAGE/$archive"
+  sudo -u builder gpg --batch --local-user "$FPR" --output - --detach-sign \
+      < "$STAGE/$archive" > "$STAGE/$archive.sig"
+  chmod 644 "$STAGE/$archive" "$STAGE/$archive.sig"
+  msg "  -> $archive + signature"
 }
 
 for name in "${names[@]}"; do
   src="$LUNA_SRC/pkg/$name"
   [[ -f "$src/PKGBUILD" ]] || die "No PKGBUILD: $src"
+  [[ -z $(source_git status --porcelain -- "pkg/$name") ]] || die "$name: commit its sources before assigning a package version"
 
   msg "Building $name"
   # Build on ext4: makepkg sets file permissions, and DrvFs has none.
@@ -141,8 +154,8 @@ for name in "${names[@]}"; do
   # The count only ever grows, and only when the package really changed - which
   # also means the repository should be published from committed state, or two
   # different builds can end up sharing a version.
-  rel=$(git -C "$LUNA_SRC" rev-list --count HEAD -- "pkg/$name" 2>/dev/null || echo 0)
-  (( rel > 0 )) || rel=1
+  rel=$(source_git rev-list --count HEAD -- "pkg/$name")
+  (( rel > 0 )) || die "$name: no committed package sources"
   sed -i "s/^pkgrel=.*/pkgrel=$rel/" "$BUILD/$name/PKGBUILD"
   grep -q "^pkgrel=$rel$" "$BUILD/$name/PKGBUILD" || die "$name: pkgrel was not set - does the PKGBUILD still declare one?"
   msg "  pkgrel $rel"
@@ -150,9 +163,7 @@ for name in "${names[@]}"; do
   # -d (--nodeps): the dependencies of our packages are what the installed
   # system needs, not what the build host needs. Without this flag makepkg
   # would try to drag the whole of Hyprland in here.
-  # --sign --key: the signature is written next to the package as a .sig file.
-  # The key has no passphrase, so the build never stops to ask.
-  sudo -u builder env -C "$BUILD/$name" makepkg -f -d --noconfirm --clean --sign --key "$FPR"
+  sudo -u builder env -C "$BUILD/$name" makepkg -f -d --noconfirm --clean --nosign
 
   publish "$name" "$BUILD/$name"
 done
@@ -163,11 +174,14 @@ done
 # rebase, no stale branch, nothing left behind from a debugging session.
 AURDIR="$BUILD/aur"
 if (( ${#aur_names[@]} )); then
-  install -d -o builder -g builder "$AURDIR"
+  command -v bwrap >/dev/null || die "Install bubblewrap with scripts/bootstrap-host.sh"
+  install -d -m 755 -o root -g root "$AURDIR"
 fi
 for name in "${aur_names[@]}"; do
+  [[ $name =~ ^[a-z0-9][a-z0-9_.+-]*$ ]] || die "Invalid AUR package name: $name"
   msg "Building $name from the AUR"
   rm -rf "${AURDIR:?}/$name"
+  install -d -m 755 -o builder -g builder "$AURDIR/$name"
   sudo -u builder git clone --quiet --depth 1 \
     "https://aur.archlinux.org/$name.git" "$AURDIR/$name" \
     || die "$name: could not be cloned from the AUR.
@@ -175,9 +189,23 @@ for name in "${aur_names[@]}"; do
        LUNA_SKIP_AUR=1 - none of the other packages need it."
   [[ -f "$AURDIR/$name/PKGBUILD" ]] || die "$name: no PKGBUILD in the AUR repository"
 
-  # The same flags as our own packages, for the same reasons. makepkg checks
-  # the downloaded binary against the sums in the PKGBUILD before unpacking it.
-  sudo -u builder env -C "$AURDIR/$name" makepkg -f -d --noconfirm --clean --sign --key "$FPR"
+  # Only the checkout is writable in the sandbox. The host's home, GPG
+  # agent socket, sudo configuration and WSL/Windows paths are outside it.
+  sudo -u builder bwrap --unshare-all --unshare-user --share-net --disable-userns \
+    --die-with-parent --new-session --cap-drop ALL --clearenv \
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/bin /sbin \
+    --symlink usr/lib /lib --symlink usr/lib /lib64 \
+    --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group \
+    --ro-bind /etc/nsswitch.conf /etc/nsswitch.conf \
+    --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/hosts /etc/hosts \
+    --ro-bind /etc/ssl /etc/ssl --ro-bind-try /etc/ca-certificates /etc/ca-certificates \
+    --ro-bind /etc/makepkg.conf /etc/makepkg.conf \
+    --ro-bind-try /etc/makepkg.conf.d /etc/makepkg.conf.d \
+    --dev /dev --proc /proc --tmpfs /tmp --tmpfs /home/builder \
+    --bind "$AURDIR/$name" /build --chdir /build \
+    --setenv HOME /home/builder --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
+    --setenv USER builder --setenv LOGNAME builder \
+    -- makepkg -f -d --noconfirm --clean --nosign
 
   publish "$name" "$AURDIR/$name"
 done
@@ -185,16 +213,21 @@ done
 # Debug packages are of no use on the image and only take up room, so any that
 # appeared are dropped before the database is built. This also clears out the
 # ones left behind by earlier builds.
-find "$REPO" -maxdepth 1 -name '*-debug-[0-9]*.pkg.tar.*' -delete
+find "$STAGE" -maxdepth 1 -name '*-debug-[0-9]*.pkg.tar.*' -delete
 
 msg "Updating the repository in $REPO"
-mapfile -t pkgfiles < <(find "$REPO" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*.sig' | sort)
+shopt -s nullglob
+pkgfiles=("$STAGE"/*.pkg.tar.zst)
 [[ ${#pkgfiles[@]} -gt 0 ]] || die "No packages in the repository"
+for archive in "${pkgfiles[@]}"; do
+  gpgv --keyring "$KEYRING_DIR/luna.gpg" "$archive.sig" "$archive" >/dev/null 2>&1 ||
+      die "$(basename -- "$archive") does not have a valid Luna signature"
+done
 # The database is rebuilt from scratch rather than appended to: the full list
 # of packages is passed in, so stale entries for removed packages do not
 # survive a build. It also removes the first-run problem, since repo-add never
 # has to verify a database signature that does not exist yet.
-rm -f "$REPO_DB" "$REPO_DB.sig" "${REPO_DB%.tar.gz}.files.tar.gz" "$REPO/luna.files.tar.gz" "$REPO/luna.files.tar.gz.sig"
+rm -f "$STAGE"/luna.{db,files}{,.sig,.tar.gz,.tar.gz.sig}
 # --include-sigs puts the package signature straight into the database.
 # Without it pacman looks for a .sig file next to the package, and losing those
 # files while copying the repository around silently turns verification into
@@ -211,21 +244,15 @@ rm -f "$REPO_DB" "$REPO_DB.sig" "${REPO_DB%.tar.gz}.files.tar.gz" "$REPO/luna.fi
 # and the build started emitting "key is unknown / keyring is not writable".
 # Errors in a build log that mean nothing are a reliable way to miss the one
 # that does.
-sudo -u builder repo-add -q --include-sigs "$REPO_DB" "${pkgfiles[@]}" >/dev/null
+repo-add -q --include-sigs "$REPO_DB" "${pkgfiles[@]}" >/dev/null
 # repo-add leaves the previous version of the database behind. There is no
 # reason to drag that tail into a repository that is copied onto the image
 # whole.
-rm -f "$REPO"/*.old
+rm -f "$STAGE"/*.old
+bash "$SCRIPT_DIR/check-repo.sh" "$STAGE"
+chmod 755 "$STAGE"
+mv --exchange --no-copy -T "$STAGE" "$REPO"
 
 msg "Repository contents:"
 ls -1sh "$REPO"/*.pkg.tar.zst | sed 's/^/  /'
 echo
-msg "Packages in the database: $(tar tzf "$REPO_DB" 2>/dev/null | grep -c '/desc$' || echo 0)"
-
-# A signature that is not in the database is ignored by pacman, so check that
-# the %PGPSIG% field is really recorded for every package and not merely
-# present as a file.
-signed_in_db=$(tar xzOf "$REPO_DB" --wildcards '*/desc' 2>/dev/null | grep -c '^%PGPSIG%$' || true)
-msg "Of those, signed in the database: $signed_in_db"
-[[ "$signed_in_db" -eq "${#pkgfiles[@]}" ]] \
-  || die "Not all are signed: ${#pkgfiles[@]} packages, $signed_in_db signatures in the database"
