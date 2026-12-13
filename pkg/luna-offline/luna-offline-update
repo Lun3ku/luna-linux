@@ -11,6 +11,8 @@ repo=$(realpath -e -- "$1")
     { echo "This folder does not contain a signed Luna Offline repository." >&2; exit 1; }
 [[ -f /etc/luna-offline ]] ||
     { echo "Luna Offline is required to apply this bundle." >&2; exit 1; }
+exec 9>/run/lock/luna-offline-update.lock
+flock -x 9
 
 unshare --mount --propagation private --net -- bash -euc '
     repo_dir=$(mktemp -d /run/luna-offline-repo.XXXXXXXX)
@@ -24,7 +26,20 @@ unshare --mount --propagation private --net -- bash -euc '
     chmod 755 "$repo_dir"
     mount --bind "$1" "$repo_dir"
     mount -o remount,bind,ro "$repo_dir"
+    gpgv --keyring /usr/share/pacman/keyrings/luna.gpg \
+        "$repo_dir/luna-offline.db.sig" "$repo_dir/luna-offline.db"
     sed "s|file:///run/luna-offline-repo|file://$repo_dir|" \
         /usr/share/luna/offline/pacman.conf > "$config"
-    pacman --config "$config" -Syyu
+    pacman --config "$config" -Syy
+
+    # An offline system may be missing keys used to sign recent Arch packages.
+    # Refresh the keyring from this same signed bundle before the full upgrade.
+    current=$(pacman -Q archlinux-keyring)
+    available=$(pacman --config "$config" -Sp --print-format "%n %v" -- archlinux-keyring)
+    candidate=$(awk "\$1 == \"archlinux-keyring\" { print \$2 }" <<< "$available")
+    [[ -n $candidate ]]
+    if (( $(vercmp "$candidate" "${current#* }") > 0 )); then
+        pacman --config "$config" -S --needed --noconfirm -- archlinux-keyring
+    fi
+    pacman --config "$config" -Su
 ' bash "$repo"
